@@ -167,7 +167,7 @@ button { color: inherit; }
 .enter-button span:last-child { font-size: 17px; font-weight: 400; transition: transform 180ms ease; }
 .enter-button:hover { transform: translateY(-2px); background: #ffe5b5; box-shadow: 0 11px 34px rgba(16, 20, 23, 0.24); }
 .enter-button:hover span:last-child { transform: translate(2px, -2px); }
-.enter-button:focus-visible, .leave-button:focus-visible, .play-button:focus-visible, .modal-close:focus-visible { outline: 2px solid #fff4d7; outline-offset: 4px; }
+.enter-button:focus-visible, .leave-button:focus-visible, .zoom-button:focus-visible, .play-button:focus-visible, .modal-close:focus-visible { outline: 2px solid #fff4d7; outline-offset: 4px; }
 
 .welcome-note {
   display: flex;
@@ -227,8 +227,9 @@ button { color: inherit; }
 .audio-player {
   position: absolute;
   z-index: 4;
+  right: clamp(22px, 4vw, 58px);
   bottom: max(23px, env(safe-area-inset-bottom));
-  left: clamp(22px, 4vw, 58px);
+  left: auto;
   display: flex;
   align-items: center;
   gap: 13px;
@@ -255,6 +256,35 @@ button { color: inherit; }
   cursor: pointer;
   transition: background 180ms ease, transform 180ms ease;
 }
+
+.zoom-controls {
+  position: absolute;
+  z-index: 4;
+  bottom: max(23px, env(safe-area-inset-bottom));
+  left: clamp(22px, 4vw, 58px);
+  display: none;
+  gap: 8px;
+}
+
+.experience.is-inside .zoom-controls { display: flex; }
+.zoom-button {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid rgba(245, 224, 188, 0.32);
+  border-radius: 50%;
+  padding: 0;
+  color: var(--gold-light);
+  background: rgba(16, 22, 29, 0.72);
+  backdrop-filter: blur(12px);
+  cursor: pointer;
+  font-size: 21px;
+  line-height: 1;
+  transition: background 180ms ease, transform 180ms ease;
+}
+.zoom-button:hover { transform: scale(1.05); background: rgba(36, 44, 52, 0.92); }
+.zoom-button span { display: block; }
 
 .play-button:hover { transform: scale(1.05); background: rgba(242, 213, 166, 0.18); }
 .play-button svg { width: 17px; height: 17px; fill: currentColor; }
@@ -455,7 +485,8 @@ button { color: inherit; }
   .welcome-copy { max-width: 290px; margin: 17px 0 20px; font-size: 12px; line-height: 1.7; }
   .enter-button { min-width: 204px; padding: 13px 15px 13px 17px; }
   .welcome-note { margin-top: 15px; font-size: 9px; }
-  .audio-player { right: 17px; bottom: max(17px, env(safe-area-inset-bottom)); left: 17px; min-width: 0; gap: 10px; padding: 10px 11px; }
+  .audio-player { right: 17px; bottom: max(17px, env(safe-area-inset-bottom)); left: auto; min-width: 0; gap: 8px; padding: 10px 11px; }
+  .zoom-controls { left: 17px; bottom: max(17px, env(safe-area-inset-bottom)); }
   .track-info { min-width: 0; flex: 1; }
   .track-label { font-size: 12px; }
   .volume-control input { width: clamp(38px, 12vw, 56px); }
@@ -514,12 +545,16 @@ button { color: inherit; }
     bottom: max(14px, env(safe-area-inset-bottom));
     left: auto;
     min-width: 0;
-    gap: 0;
-    border-radius: 999px;
-    padding: 7px;
+    max-width: calc(100vw - 28px);
+    gap: 8px;
+    border-radius: 4px;
+    padding: 7px 9px;
   }
-  .audio-player .track-info,
-  .audio-player .volume-control { display: none; }
+  .audio-player .track-info { min-width: 0; flex: 1; }
+  .audio-player .volume-control { display: flex; flex: 0 0 auto; gap: 5px; margin-left: 0; }
+  .audio-player .volume-control input { width: clamp(30px, 8vw, 48px); }
+  .audio-player .track-label { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .audio-player .track-state { font-size: 8px; white-space: nowrap; }
 }
 
 @keyframes rotate-phone {

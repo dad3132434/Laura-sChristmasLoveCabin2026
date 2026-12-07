@@ -7,6 +7,7 @@ const ANSWER_STORAGE_KEY = `${STORAGE_KEY}-respostas-v1`;
 const PHOTO_ASSETS = window.PHOTO_ASSETS || {};
 const SHARED_STATE_ENDPOINT = '/api/state';
 const SHARED_STATE_ENABLED = window.SHARED_API_ENABLED === true;
+const CHIMNEY_WORLD_X = 2.7 + 2.35;
 
 for (const item of CALENDARIO) {
   for (const photo of item.photos || []) photo.src = PHOTO_ASSETS[photo.src] || photo.src;
@@ -34,6 +35,8 @@ const OrbitControls = class {
     this.radiusScale = 1;
     this.pointerId = null;
     this.dragging = false;
+    this.touchPointers = new Map();
+    this.pinchDistance = 0;
     this.lastX = 0;
     this.lastY = 0;
     this.spherical = new THREE.Spherical();
@@ -48,14 +51,39 @@ const OrbitControls = class {
 
   onPointerDown(event) {
     if (!this.enabled || event.button !== 0) return;
-    this.dragging = true;
-    this.pointerId = event.pointerId;
-    this.lastX = event.clientX;
-    this.lastY = event.clientY;
+    if (event.pointerType === 'touch') {
+      this.touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (this.touchPointers.size >= 2) {
+        const points = Array.from(this.touchPointers.values());
+        this.pinchDistance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+        this.dragging = false;
+        this.pointerId = null;
+      } else {
+        this.dragging = true;
+        this.pointerId = event.pointerId;
+        this.lastX = event.clientX;
+        this.lastY = event.clientY;
+      }
+    } else {
+      this.dragging = true;
+      this.pointerId = event.pointerId;
+      this.lastX = event.clientX;
+      this.lastY = event.clientY;
+    }
     try { this.domElement.setPointerCapture(event.pointerId); } catch { /* Captura opcional. */ }
   }
 
   onPointerMove(event) {
+    if (event.pointerType === 'touch' && this.touchPointers.has(event.pointerId)) {
+      this.touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (this.touchPointers.size >= 2) {
+        const points = Array.from(this.touchPointers.values());
+        const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+        if (this.pinchDistance > 0 && distance > 0) this.zoomBy(this.pinchDistance / distance);
+        this.pinchDistance = distance;
+        return;
+      }
+    }
     if (!this.enabled || !this.dragging || event.pointerId !== this.pointerId) return;
     const height = Math.max(1, this.domElement.clientHeight);
     this.deltaTheta -= (event.clientX - this.lastX) * (2 * Math.PI / height);
@@ -65,6 +93,10 @@ const OrbitControls = class {
   }
 
   onPointerUp(event) {
+    if (event.pointerType === 'touch') {
+      this.touchPointers.delete(event.pointerId);
+      if (this.touchPointers.size < 2) this.pinchDistance = 0;
+    }
     if (event.pointerId !== this.pointerId) return;
     this.dragging = false;
     this.pointerId = null;
@@ -73,19 +105,27 @@ const OrbitControls = class {
   onWheel(event) {
     if (!this.enabled) return;
     event.preventDefault();
-    const zoomingOut = event.deltaY > 0;
+    this.zoom(event.deltaY > 0);
+  }
+
+  zoom(zoomingOut) {
+    this.zoomBy(zoomingOut ? 1 / 0.88 : 0.88);
+  }
+
+  zoomBy(scale) {
+    if (!this.enabled || scale === 1) return;
+    scale = THREE.MathUtils.clamp(scale, 0.75, 1.33);
+    const zoomingOut = scale > 1;
     const distance = this.object.position.distanceTo(this.target);
     let updateFov = false;
     if (zoomingOut && distance >= this.maxDistance - 0.03) {
-      this.object.fov = Math.min(this.maxZoomOutFov, this.object.fov + 2.5);
+      this.object.fov = Math.min(this.maxZoomOutFov, this.object.fov + (scale - 1) * 20);
       updateFov = true;
     } else if (!zoomingOut && this.object.fov > this.baseFov) {
-      this.object.fov = Math.max(this.baseFov, this.object.fov - 2.5);
+      this.object.fov = Math.max(this.baseFov, this.object.fov - (1 - scale) * 20);
       updateFov = true;
-    } else if (zoomingOut) {
-      this.radiusScale *= 1 / 0.88;
-    } else if (distance > this.minDistance + 0.03) {
-      this.radiusScale *= 0.88;
+    } else {
+      this.radiusScale *= scale;
     }
     if (updateFov) this.object.updateProjectionMatrix();
   }
@@ -113,8 +153,9 @@ const OrbitControls = class {
   }
 };
 
+//?debug=true
 const MODO_TESTE_DESBLOQUEAR_TUDO = false;
-const DEBUG = MODO_TESTE_DESBLOQUEAR_TUDO;
+const DEBUG = MODO_TESTE_DESBLOQUEAR_TUDO || new URLSearchParams(window.location.search).get('debug') === 'true'; 
 const LOVE_HEART_UNLOCK_DATE = new Date(2026, 11, 25);
 const isLoveHeartUnlocked = () => DEBUG || new Date() >= LOVE_HEART_UNLOCK_DATE;
 const $ = (selector) => document.querySelector(selector);
@@ -453,6 +494,8 @@ function startExperience() {
 
   $('#enter-button').addEventListener('click', () => enterCabin());
   $('#leave-button').addEventListener('click', () => leaveCabin());
+  $('#zoom-in').addEventListener('click', () => controls.zoom(false));
+  $('#zoom-out').addEventListener('click', () => controls.zoom(true));
   $('#music-toggle').addEventListener('click', toggleMusic);
   $('#music-volume').addEventListener('input', (event) => {
     music.volume = Number(event.currentTarget.value);
@@ -771,10 +814,18 @@ function startExperience() {
     const modalCopy = $('#modal-copy');
     const dayLabel = String(item.day).padStart(2, '0');
     const isConfirmed = confirmed || activeGiftOpening?.stage === 'opening';
-    const requiredTaps = item.day === 25 ? 2003 : 3;
-    const openingCopy = item.day === 25
-      ? 'A fita está bem apertada. Clica 2003 vezes para abrir a prenda.'
-      : 'A fita está apertada. Clica três vezes para abrir a caixa.';
+    const isFinalGift = item.day === 25;
+    const requiredTaps = isFinalGift ? 2003 : 3;
+    const openingCopy = isFinalGift
+      ? 'A fita est\u00e1 bem apertada. Clica 2003 vezes para descobrir a surpresa.'
+      : 'A fita est\u00e1 apertada. Clica tr\u00eas vezes para abrir a caixa.';
+    const openingTitle = isConfirmed
+      ? 'Vamos abrir juntos?'
+      : isFinalGift ? 'Queres descobrir a surpresa do dia 25?' : `Queres abrir a prenda do dia ${item.day}?`;
+    const openingPrompt = isFinalGift
+      ? 'A surpresa est\u00e1 mesmo \u00e0 tua frente. Queres descobrir o que \u00e9?'
+      : 'A prenda est\u00e1 mesmo \u00e0 tua frente. Abre-a agora?';
+    const categoryMarkup = `<p class="modal-category category-${escapeHtml(item.type.toLowerCase())}">${escapeHtml(item.type)}</p>`;
     $('#gift-modal').classList.add('is-gift-opening');
     modalCopy.innerHTML = `
       <section class="gift-opening${isConfirmed ? ' is-confirmed' : ''}" data-day="${item.day}">
@@ -787,9 +838,9 @@ function startExperience() {
           <span class="big-present-bow big-present-bow-right"></span>
           <span class="big-present-bow-knot"></span>
         </div>
-        <p class="modal-category category-${escapeHtml(item.type.toLowerCase())}">${escapeHtml(item.type)}</p>
-        <h2 class="gift-opening-title" id="modal-title">${isConfirmed ? 'Vamos abrir juntos?' : `Queres abrir a prenda do dia ${item.day}?`}</h2>
-        <p class="gift-opening-copy">${isConfirmed ? openingCopy : 'A prenda está mesmo à tua frente. Abre-a agora?'}</p>
+        ${categoryMarkup}
+        <h2 class="gift-opening-title" id="modal-title">${openingTitle}</h2>
+        <p class="gift-opening-copy">${isConfirmed ? openingCopy : openingPrompt}</p>
         ${isConfirmed ? `<div class="gift-opening-progress" aria-label="Progresso da abertura"><span></span><span></span><span></span></div><p class="gift-opening-count" aria-live="polite">0 de ${requiredTaps} cliques</p>` : ''}
         <button class="answer-save gift-opening-button" type="button" data-gift-opening-action="${isConfirmed ? 'tap' : 'start'}">${isConfirmed ? `Puxar a fita · 1/${requiredTaps}` : 'Sim, quero abrir'} <span aria-hidden="true">↗</span></button>
       </section>`;
@@ -1270,10 +1321,11 @@ function buildPine(group, x, y, z, scale, color) {
 
 function buildChimneySmoke(group) {
   const count = 70;
+
   const positions = new Float32Array(count * 3);
   const speeds = new Float32Array(count);
   for (let i = 0; i < count; i++) {
-    positions[i * 3] = 2.35 + randomBetween(-0.18, 0.18);
+    positions[i * 3] = CHIMNEY_WORLD_X + randomBetween(-0.18, 0.18);
     positions[i * 3 + 1] = randomBetween(7.2, 10);
     positions[i * 3 + 2] = -1.65 + randomBetween(-0.15, 0.15);
     speeds[i] = randomBetween(0.22, 0.55);
@@ -1296,7 +1348,7 @@ function updateSmoke(smoke, delta, active) {
       array[i * 3] += Math.sin(array[i * 3 + 1] * 0.75 + i) * delta * 0.14;
       if (array[i * 3 + 1] > 11.5) {
         array[i * 3 + 1] = 7.2;
-        array[i * 3] = 2.35 + randomBetween(-0.18, 0.18);
+        array[i * 3] = CHIMNEY_WORLD_X + randomBetween(-0.18, 0.18);
       }
     }
   }
@@ -1328,7 +1380,14 @@ function buildInterior(group, loader, interactive, unlockedThrough, loveHeartUnl
   roomGlow.position.set(0, 4.15, 0.6);
   group.add(roomGlow);
   const hearth = buildFireplace(group);
+  buildDogTrophy(group);
   buildTree(group);
+  buildSkateboard(group);
+  buildSurfboard(group);
+  buildMicrophoneStand(group);
+  buildStoolWithCake(group);
+  buildMiniPond(group);
+  buildDuckFamily(group);
 
   const gifts = new THREE.Group();
   group.add(gifts);
@@ -1404,6 +1463,217 @@ function buildFireplace(group) {
       fireLight.intensity = visible ? 2.1 + (Math.sin(time * 9) + Math.sin(time * 13.7) * 0.45) * 0.34 : 0;
     }
   };
+}
+
+function buildDogTrophy(group) {
+  const mount = new THREE.Group();
+  mount.position.set(0, 3.27, -3.48);
+  group.add(mount);
+
+  const fur = material('#d29451', { roughness: 0.88 });
+  const lightFur = material('#e5ad69', { roughness: 0.88 });
+  const whiteFur = material('#f7f3e8', { roughness: 0.9 });
+  const blackFur = material('#24231f', { roughness: 0.9 });
+  const darkBrown = material('#493326', { roughness: 0.82 });
+  const earInner = material('#b86e65', { roughness: 0.9 });
+  const eyeMaterial = material('#30231c', { roughness: 0.48 });
+  const noseMaterial = material('#242522', { roughness: 0.38 });
+  const pink = material('#ed8492', { roughness: 0.58 });
+  const collarMaterial = material('#bd4648', { roughness: 0.48 });
+  const wood = material('#73543b', { roughness: 0.78 });
+  const plaqueFace = material('#9c7652', { roughness: 0.82 });
+  const antlerMaterial = material('#9a744e', { roughness: 0.8 });
+  const gold = material('#d8b15c', { metalness: 0.72, roughness: 0.3 });
+  const sphere = new THREE.SphereGeometry(1, 28, 20);
+  const part = (parent, meshMaterial, position, scale, rotation = [0, 0, 0]) => {
+    const mesh = addMesh(parent, sphere, meshMaterial, position, rotation, scale);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  const makeShield = (width, height) => {
+    const shape = new THREE.Shape();
+    shape.moveTo(-width * 0.42, height * 0.48);
+    shape.quadraticCurveTo(-width * 0.5, height * 0.48, -width * 0.5, height * 0.38);
+    shape.lineTo(-width * 0.4, -height * 0.12);
+    shape.quadraticCurveTo(-width * 0.3, -height * 0.38, 0, -height * 0.5);
+    shape.quadraticCurveTo(width * 0.3, -height * 0.38, width * 0.4, -height * 0.12);
+    shape.lineTo(width * 0.5, height * 0.38);
+    shape.quadraticCurveTo(width * 0.5, height * 0.48, width * 0.42, height * 0.48);
+    shape.closePath();
+    return shape;
+  };
+  const plaque = new THREE.Mesh(new THREE.ExtrudeGeometry(makeShield(0.94, 1.02), {
+    depth: 0.075,
+    bevelEnabled: true,
+    bevelSegments: 3,
+    bevelSize: 0.018,
+    bevelThickness: 0.015,
+    steps: 1
+  }), wood);
+  plaque.position.set(0, 0.02, -0.17);
+  plaque.castShadow = true;
+  plaque.receiveShadow = true;
+  mount.add(plaque);
+  const inset = new THREE.Mesh(new THREE.ExtrudeGeometry(makeShield(0.84, 0.91), {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelSegments: 2,
+    bevelSize: 0.008,
+    bevelThickness: 0.006,
+    steps: 1
+  }), plaqueFace);
+  inset.position.set(0, 0.02, -0.075);
+  inset.castShadow = true;
+  mount.add(inset);
+
+  for (const side of [-1, 1]) {
+    part(mount, gold, [side * 0.37, 0.21, -0.045], [0.022, 0.022, 0.012]);
+  }
+
+  const addAntlerCurve = (side, points, radius) => {
+    const curve = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(side * x, y, z)));
+    const antler = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, radius, 9, false), antlerMaterial);
+    antler.castShadow = true;
+    mount.add(antler);
+    return antler;
+  };
+  const addTine = (side, points, radius = 0.022) => {
+    addAntlerCurve(side, points, radius);
+  };
+  for (const side of [-1, 1]) {
+    part(mount, darkBrown, [side * 0.235, 0.54, -0.12], [0.065, 0.095, 0.065]);
+    addAntlerCurve(side, [
+      [0.22, 0.52, -0.12],
+      [0.28, 0.68, -0.13],
+      [0.42, 0.77, -0.12],
+      [0.57, 0.79, -0.12],
+      [0.69, 0.88, -0.12],
+      [0.78, 1.04, -0.12]
+    ], 0.037);
+    addTine(side, [[0.31, 0.7, -0.12], [0.27, 0.87, -0.12], [0.23, 0.98, -0.12]], 0.021);
+    addTine(side, [[0.44, 0.77, -0.12], [0.45, 0.96, -0.12], [0.42, 1.08, -0.12]], 0.02);
+    addTine(side, [[0.58, 0.8, -0.12], [0.66, 0.98, -0.12], [0.7, 1.1, -0.12]], 0.018);
+  }
+
+  // The head is a compact tri-colour beagle mix, facing into the room.
+  part(mount, fur, [0, 0.27, 0.13], [0.31, 0.39, 0.29]);
+  part(mount, blackFur, [-0.235, 0.27, 0.28], [0.075, 0.22, 0.12]);
+  part(mount, blackFur, [0.235, 0.27, 0.28], [0.065, 0.19, 0.1]);
+  part(mount, whiteFur, [0, 0.31, 0.392], [0.065, 0.29, 0.045]);
+  part(mount, lightFur, [-0.15, 0.42, 0.365], [0.085, 0.035, 0.03], [0, 0, -0.08]);
+  part(mount, lightFur, [0.15, 0.42, 0.365], [0.085, 0.035, 0.03], [0, 0, 0.08]);
+  part(mount, blackFur, [-0.15, 0.29, 0.39], [0.065, 0.055, 0.028]);
+  part(mount, blackFur, [0.15, 0.29, 0.39], [0.065, 0.055, 0.028]);
+  part(mount, eyeMaterial, [-0.15, 0.3, 0.416], [0.031, 0.022, 0.016]);
+  part(mount, eyeMaterial, [0.15, 0.3, 0.416], [0.031, 0.022, 0.016]);
+  const eyeGlint = material('#e9d8bd', { emissive: '#e9d8bd', emissiveIntensity: 0.08, roughness: 0.32 });
+  part(mount, eyeGlint, [-0.16, 0.309, 0.432], [0.004, 0.005, 0.003]);
+  part(mount, eyeGlint, [0.14, 0.309, 0.432], [0.004, 0.005, 0.003]);
+
+  // One upright ear and one softer folded ear match the reference photos.
+  part(mount, fur, [-0.3, 0.55, 0.08], [0.125, 0.29, 0.085], [0, 0, 0.12]);
+  part(mount, earInner, [-0.3, 0.56, 0.153], [0.07, 0.21, 0.02], [0, 0, 0.12]);
+  part(mount, fur, [0.3, 0.49, 0.08], [0.15, 0.23, 0.09], [0, 0, -0.65]);
+  part(mount, earInner, [0.3, 0.49, 0.155], [0.09, 0.15, 0.02], [0, 0, -0.65]);
+
+  part(mount, whiteFur, [-0.075, 0.03, 0.38], [0.145, 0.11, 0.15]);
+  part(mount, whiteFur, [0.075, 0.03, 0.38], [0.145, 0.11, 0.15]);
+  part(mount, noseMaterial, [0, 0.09, 0.52], [0.115, 0.08, 0.075]);
+  part(mount, material('#141514', { roughness: 0.8 }), [-0.037, 0.098, 0.578], [0.016, 0.011, 0.008]);
+  part(mount, material('#141514', { roughness: 0.8 }), [0.037, 0.098, 0.578], [0.016, 0.011, 0.008]);
+  part(mount, material('#d8d0bd', { roughness: 0.35 }), [-0.028, 0.126, 0.588], [0.025, 0.009, 0.006]);
+
+  const mouth = part(mount, blackFur, [0, -0.13, 0.45], [0.155, 0.105, 0.075]);
+  mouth.material = material('#211b1a', { roughness: 0.9 });
+  const toothMaterial = material('#fff8e9', { roughness: 0.4 });
+  for (const x of [-0.075, -0.038, 0, 0.038, 0.075]) {
+    part(mount, toothMaterial, [x, -0.105, 0.516], [0.017, 0.026, 0.012]);
+  }
+  for (const side of [-1, 1]) {
+    const canine = addMesh(mount, new THREE.ConeGeometry(0.022, 0.06, 10), toothMaterial, [side * 0.105, -0.14, 0.51], [Math.PI, 0, side * 0.08]);
+    canine.castShadow = true;
+  }
+  const tongueShape = new THREE.Shape();
+  tongueShape.moveTo(-0.05, 0.055);
+  tongueShape.quadraticCurveTo(-0.06, 0.02, -0.048, -0.02);
+  tongueShape.quadraticCurveTo(0, -0.105, 0.048, -0.02);
+  tongueShape.quadraticCurveTo(0.06, 0.02, 0.05, 0.055);
+  tongueShape.quadraticCurveTo(0, 0.075, -0.05, 0.055);
+  const tongue = new THREE.Mesh(new THREE.ShapeGeometry(tongueShape, 14), pink);
+  tongue.position.set(0, -0.18, 0.532);
+  tongue.castShadow = true;
+  mount.add(tongue);
+
+  const whiskerMaterial = material('#e5d9c3', { roughness: 0.78 });
+  for (const side of [-1, 1]) {
+    for (const offset of [-0.045, 0, 0.045]) {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.13, 0.015 + offset, 0.485),
+        new THREE.Vector3(side * 0.22, 0.015 + offset * 1.2, 0.46),
+        new THREE.Vector3(side * 0.34, 0.02 + offset * 1.4, 0.42)
+      ]);
+      const whisker = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.0025, 5, false), whiskerMaterial);
+      mount.add(whisker);
+    }
+    for (const dot of [-0.035, 0, 0.035]) {
+      part(mount, darkBrown, [side * 0.115, 0.025 + dot, 0.514], [0.009, 0.009, 0.006]);
+    }
+  }
+
+  const collar = addMesh(mount, new THREE.TorusGeometry(0.245, 0.03, 8, 24), collarMaterial, [0, -0.255, 0.04], [Math.PI / 2, 0, 0]);
+  collar.castShadow = true;
+
+  // A small gold bone plaque carries the dog's name below the head.
+  const boneShape = new THREE.Shape();
+  boneShape.moveTo(-0.055, -0.035);
+  boneShape.quadraticCurveTo(-0.09, -0.082, -0.12, -0.058);
+  boneShape.quadraticCurveTo(-0.15, -0.033, -0.125, 0.003);
+  boneShape.quadraticCurveTo(-0.15, 0.042, -0.12, 0.07);
+  boneShape.quadraticCurveTo(-0.085, 0.096, -0.052, 0.045);
+  boneShape.lineTo(0.052, 0.045);
+  boneShape.quadraticCurveTo(0.085, 0.096, 0.12, 0.07);
+  boneShape.quadraticCurveTo(0.15, 0.042, 0.125, 0.003);
+  boneShape.quadraticCurveTo(0.15, -0.033, 0.12, -0.058);
+  boneShape.quadraticCurveTo(0.09, -0.082, 0.055, -0.035);
+  boneShape.closePath();
+  const bone = new THREE.Mesh(new THREE.ExtrudeGeometry(boneShape, {
+    depth: 0.024,
+    bevelEnabled: true,
+    bevelSegments: 3,
+    bevelSize: 0.006,
+    bevelThickness: 0.004,
+    steps: 1
+  }), gold);
+  bone.position.set(0, -0.55, 0.285);
+  bone.castShadow = true;
+  mount.add(bone);
+  const nameCanvas = document.createElement('canvas');
+  nameCanvas.width = 512;
+  nameCanvas.height = 192;
+  const nameContext = nameCanvas.getContext('2d');
+  nameContext.clearRect(0, 0, 512, 192);
+  nameContext.textAlign = 'center';
+  nameContext.textBaseline = 'middle';
+  nameContext.font = '700 82px Georgia, serif';
+  nameContext.fillStyle = '#513b20';
+  nameContext.fillText('shimi', 256, 100);
+  const nameTexture = new THREE.CanvasTexture(nameCanvas);
+  nameTexture.colorSpace = THREE.SRGBColorSpace;
+  const namePlate = new THREE.Mesh(new THREE.PlaneGeometry(0.21, 0.06), new THREE.MeshBasicMaterial({
+    map: nameTexture,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false
+  }));
+  namePlate.position.set(0, -0.55, 0.313);
+  mount.add(namePlate);
+  const tagLoop = addMesh(mount, new THREE.TorusGeometry(0.022, 0.006, 6, 14), gold, [0, -0.43, 0.3]);
+  tagLoop.castShadow = true;
+
+  return mount;
 }
 
 function buildTree(group) {
@@ -1527,6 +1797,593 @@ function makeNumberSprite(number) {
   texture.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: 0.45, depthWrite: false, color: '#ffffff' }));
   return sprite;
+}
+
+function buildSkateboard(group) {
+  const skateboard = new THREE.Group();
+  const deckShape = new THREE.Shape();
+  deckShape.moveTo(-0.16, -0.93);
+  deckShape.quadraticCurveTo(-0.29, -0.94, -0.29, -0.72);
+  deckShape.lineTo(-0.28, 0.68);
+  deckShape.quadraticCurveTo(-0.28, 0.9, -0.15, 0.94);
+  deckShape.quadraticCurveTo(0, 0.99, 0.15, 0.94);
+  deckShape.quadraticCurveTo(0.28, 0.9, 0.28, 0.68);
+  deckShape.lineTo(0.29, -0.72);
+  deckShape.quadraticCurveTo(0.29, -0.94, 0.16, -0.93);
+  deckShape.quadraticCurveTo(0, -0.99, -0.16, -0.93);
+  deckShape.closePath();
+
+  const deck = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(deckShape, {
+      depth: 0.075,
+      bevelEnabled: true,
+      bevelSegments: 3,
+      bevelSize: 0.018,
+      bevelThickness: 0.014,
+      curveSegments: 12,
+      steps: 1
+    }),
+    new THREE.MeshStandardMaterial({ color: '#77735f', roughness: 0.62, metalness: 0.04 })
+  );
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  skateboard.add(deck);
+
+  const burst = new THREE.Shape();
+  for (let point = 0; point < 36; point++) {
+    const angle = -Math.PI / 2 + (point / 36) * Math.PI * 2;
+    const radius = point % 2 === 0 ? 1 : 0.79;
+    const x = Math.cos(angle) * 0.255 * radius;
+    const y = Math.sin(angle) * 0.82 * radius;
+    if (point === 0) burst.moveTo(x, y);
+    else burst.lineTo(x, y);
+  }
+  burst.closePath();
+  const panel = new THREE.Mesh(
+    new THREE.ShapeGeometry(burst),
+    new THREE.MeshBasicMaterial({ color: '#eef0e5', side: THREE.DoubleSide, toneMapped: false })
+  );
+  panel.position.z = 0.096;
+  skateboard.add(panel);
+
+  const birdShape = new THREE.Shape();
+  birdShape.moveTo(-0.24, 0.02);
+  birdShape.quadraticCurveTo(-0.13, 0.08, -0.05, 0.29);
+  birdShape.quadraticCurveTo(-0.01, 0.13, 0.02, 0.02);
+  birdShape.quadraticCurveTo(0.12, 0.16, 0.27, 0.22);
+  birdShape.quadraticCurveTo(0.17, 0.05, 0.03, -0.03);
+  birdShape.quadraticCurveTo(0.13, -0.13, 0.19, -0.26);
+  birdShape.quadraticCurveTo(0.02, -0.16, -0.04, -0.04);
+  birdShape.quadraticCurveTo(-0.16, -0.16, -0.28, -0.21);
+  birdShape.quadraticCurveTo(-0.18, -0.06, -0.14, 0.01);
+  birdShape.closePath();
+  const birdMaterial = new THREE.MeshBasicMaterial({ color: '#13201d', side: THREE.DoubleSide, toneMapped: false });
+  const birds = [
+    { x: 0.01, y: 0.62, scale: 0.55, angle: 0.14 },
+    { x: -0.035, y: 0.31, scale: 0.44, angle: 2.7 },
+    { x: 0.025, y: -0.015, scale: 0.68, angle: -0.2 },
+    { x: -0.02, y: -0.36, scale: 0.48, angle: 2.55 },
+    { x: 0.015, y: -0.67, scale: 0.58, angle: 0.08 }
+  ];
+  for (const pose of birds) {
+    const bird = new THREE.Mesh(new THREE.ShapeGeometry(birdShape, 12), birdMaterial);
+    bird.position.set(pose.x, pose.y, 0.101);
+    bird.rotation.z = pose.angle;
+    bird.scale.setScalar(pose.scale);
+    skateboard.add(bird);
+  }
+
+  const accentShape = new THREE.Shape();
+  accentShape.moveTo(0, 0.045);
+  accentShape.lineTo(-0.024, -0.03);
+  accentShape.lineTo(0.024, -0.03);
+  accentShape.closePath();
+  const accentMaterial = new THREE.MeshBasicMaterial({ color: '#c95b45', side: THREE.DoubleSide, toneMapped: false });
+  const accents = [
+    { x: -0.11, y: 0.67, angle: -0.35 },
+    { x: 0.11, y: 0.38, angle: 0.3 },
+    { x: -0.13, y: 0.03, angle: -0.6 },
+    { x: 0.11, y: -0.34, angle: 0.4 },
+    { x: -0.08, y: -0.65, angle: -0.25 }
+  ];
+  for (const accentPose of accents) {
+    const accent = new THREE.Mesh(new THREE.ShapeGeometry(accentShape), accentMaterial);
+    accent.position.set(accentPose.x, accentPose.y, 0.103);
+    accent.rotation.z = accentPose.angle;
+    skateboard.add(accent);
+  }
+
+  const truckMaterial = new THREE.MeshStandardMaterial({ color: '#aeb0a7', metalness: 0.72, roughness: 0.32 });
+  const wheelMaterial = new THREE.MeshStandardMaterial({ color: '#171918', metalness: 0.02, roughness: 0.88 });
+  for (const truckY of [-0.57, 0.57]) {
+    const baseplate = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.045, 0.13), truckMaterial);
+    baseplate.position.set(0, truckY, 0.10);
+    skateboard.add(baseplate);
+
+    const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.56, 10), truckMaterial);
+    axle.rotation.z = Math.PI / 2;
+    axle.position.set(0, truckY, 0.15);
+    skateboard.add(axle);
+
+    for (const side of [-1, 1]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.085, 18), wheelMaterial);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(side * 0.31, truckY, 0.17);
+      wheel.castShadow = true;
+      skateboard.add(wheel);
+    }
+  }
+
+  // Keep the board along the wall between the cake and the far corner post.
+  skateboard.position.set(3.96, 0.96, -1.1);
+  skateboard.rotation.set(-0.22, -Math.PI / 2, 0);
+  group.add(skateboard);
+}
+
+function buildSurfboard(group) {
+  const surfboard = new THREE.Group();
+  const board = new THREE.Group();
+  surfboard.add(board);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(0, -1.08);
+  shape.bezierCurveTo(-0.12, -1.03, -0.3, -0.94, -0.35, -0.72);
+  shape.lineTo(-0.3, 0.52);
+  shape.bezierCurveTo(-0.24, 0.82, -0.1, 1.08, 0, 1.19);
+  shape.bezierCurveTo(0.1, 1.08, 0.24, 0.82, 0.3, 0.52);
+  shape.lineTo(0.35, -0.72);
+  shape.bezierCurveTo(0.3, -0.94, 0.12, -1.03, 0, -1.08);
+  shape.closePath();
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 400;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  const deckGradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  deckGradient.addColorStop(0, '#dcae12');
+  deckGradient.addColorStop(0.48, '#f5cf1c');
+  deckGradient.addColorStop(1, '#ec7d20');
+  ctx.fillStyle = deckGradient;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = '#168db8';
+  ctx.fillRect(18, 152, 364, 270);
+  ctx.fillStyle = '#68d4e5';
+  ctx.fillRect(26, 160, 24, 254);
+  ctx.fillRect(350, 160, 24, 254);
+  ctx.strokeStyle = '#45b9d8';
+  ctx.lineWidth = 17;
+  ctx.beginPath();
+  ctx.moveTo(46, 156);
+  ctx.lineTo(139, 419);
+  ctx.moveTo(82, 153);
+  ctx.lineTo(175, 421);
+  ctx.stroke();
+
+  const square = 20;
+  const checkerLeft = 50;
+  const checkerTop = 213;
+  for (let row = 0; row < 6; row++) {
+    for (let column = 0; column < 15; column++) {
+      ctx.fillStyle = (row + column) % 2 === 0 ? '#f5f1e4' : '#28323a';
+      ctx.fillRect(checkerLeft + column * square, checkerTop + row * square, square, square);
+    }
+  }
+
+  ctx.strokeStyle = '#182a34';
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(294, 171);
+  ctx.quadraticCurveTo(322, 184, 298, 199);
+  ctx.quadraticCurveTo(280, 211, 306, 218);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(303, 185);
+  ctx.quadraticCurveTo(323, 196, 306, 209);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(107, 78, 20, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(128, 28);
+  ctx.lineTo(128, 1000);
+  ctx.stroke();
+
+  const deckTexture = new THREE.CanvasTexture(canvas);
+  deckTexture.colorSpace = THREE.SRGBColorSpace;
+  const body = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(shape, {
+      depth: 0.07,
+      bevelEnabled: true,
+      bevelSegments: 3,
+      bevelSize: 0.014,
+      bevelThickness: 0.012,
+      curveSegments: 18,
+      steps: 1
+    }),
+    new THREE.MeshStandardMaterial({ color: '#d9d0ba', roughness: 0.48, metalness: 0.06 })
+  );
+  body.castShadow = true;
+  body.receiveShadow = true;
+  board.add(body);
+
+  const faceGeometry = new THREE.ShapeGeometry(shape, 24);
+  const uv = faceGeometry.attributes.uv;
+  for (let index = 0; index < uv.count; index++) {
+    uv.setXY(index, (uv.getX(index) + 0.44) / 0.88, (uv.getY(index) + 1.08) / 2.27);
+  }
+  uv.needsUpdate = true;
+  const face = new THREE.Mesh(
+    faceGeometry,
+    new THREE.MeshStandardMaterial({ map: deckTexture, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide })
+  );
+  face.position.z = 0.084;
+  face.scale.set(0.975, 0.99, 1);
+  face.castShadow = true;
+  board.add(face);
+
+  const finShape = new THREE.Shape();
+  finShape.moveTo(-0.035, -0.055);
+  finShape.quadraticCurveTo(-0.025, 0.025, 0.045, 0.13);
+  finShape.quadraticCurveTo(0.065, 0.015, 0.035, -0.06);
+  finShape.closePath();
+  const finMaterial = new THREE.MeshStandardMaterial({ color: '#f4e3b0', roughness: 0.58, side: THREE.DoubleSide });
+  const finBoxMaterial = new THREE.MeshStandardMaterial({ color: '#c6b586', metalness: 0.12, roughness: 0.56 });
+  for (const [x, angle] of [[-0.17, -0.2], [0, 0], [0.17, 0.2]]) {
+    const finBox = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.035, 0.075), finBoxMaterial);
+    finBox.position.set(x, -0.78, 0.093);
+    finBox.castShadow = true;
+    finBox.receiveShadow = true;
+    board.add(finBox);
+    const fin = new THREE.Mesh(new THREE.ExtrudeGeometry(finShape, { depth: 0.085, bevelEnabled: true, bevelSize: 0.006, bevelThickness: 0.006, bevelSegments: 2 }), finMaterial);
+    fin.position.set(x, -0.73, 0.12);
+    fin.rotation.z = angle;
+    fin.castShadow = true;
+    board.add(fin);
+  }
+
+  board.scale.set(1.25, 1.28, 1.35);
+  // Day 2 beach photo is on the left wall at z=1.35; the nearby post is at z=3.3.
+  surfboard.position.set(-3.82, 1.34, 2.4);
+  surfboard.rotation.y = Math.PI / 2;
+  board.rotation.x = -0.08;
+  group.add(surfboard);
+}
+
+function buildMicrophoneStand(group) {
+  const stand = new THREE.Group();
+  const blackMetal = new THREE.MeshStandardMaterial({ color: '#17191a', metalness: 0.64, roughness: 0.34 });
+  const rubber = new THREE.MeshStandardMaterial({ color: '#101112', roughness: 0.84 });
+  const micGrille = new THREE.MeshStandardMaterial({ color: '#a4a8a8', metalness: 0.16, roughness: 0.48 });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.22, 0.055, 32), rubber);
+  base.position.y = 0.035;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  stand.add(base);
+
+  const baseHub = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 0.08, 16), blackMetal);
+  baseHub.position.y = 0.09;
+  stand.add(baseHub);
+
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.027, 1.52, 12), blackMetal);
+  pole.position.set(0, 0.85, 0);
+  pole.castShadow = true;
+  stand.add(pole);
+
+  const adjustmentCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.07, 12), blackMetal);
+  adjustmentCollar.position.y = 1.44;
+  stand.add(adjustmentCollar);
+
+  const addRod = (start, end, radius, material, segments = 10) => {
+    const direction = new THREE.Vector3().subVectors(end, start);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, direction.length(), segments), material);
+    rod.position.copy(start).add(end).multiplyScalar(0.5);
+    rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+    rod.castShadow = true;
+    stand.add(rod);
+    return rod;
+  };
+
+  addRod(new THREE.Vector3(0, 1.48, 0), new THREE.Vector3(-0.76, 1.78, 0.045), 0.016, blackMetal, 8);
+  const micHead = new THREE.Vector3(-1.02, 1.92, 0.11);
+  const micBodyEnd = new THREE.Vector3(-0.73, 1.77, 0.06);
+  addRod(micHead, micBodyEnd, 0.037, blackMetal, 14);
+  const micCap = new THREE.Mesh(new THREE.SphereGeometry(0.062, 18, 14), micGrille);
+  micCap.position.copy(micHead);
+  micCap.castShadow = true;
+  stand.add(micCap);
+
+  const clamp = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.008, 8, 16), blackMetal);
+  clamp.rotation.x = Math.PI / 2;
+  clamp.position.set(0, 1.49, 0);
+  stand.add(clamp);
+
+  const cableCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.99, 1.89, 0.13),
+    new THREE.Vector3(-0.77, 1.76, 0.08),
+    new THREE.Vector3(-0.12, 1.48, 0.04),
+    new THREE.Vector3(-0.08, 1.08, 0.04),
+    new THREE.Vector3(-0.07, 0.48, 0.04),
+    new THREE.Vector3(-0.06, 0.08, 0.04),
+    new THREE.Vector3(0.12, 0.025, 0.12),
+    new THREE.Vector3(0.3, 0.02, 0.18)
+  ]);
+  const cable = new THREE.Mesh(new THREE.TubeGeometry(cableCurve, 36, 0.008, 6, false), rubber);
+  cable.castShadow = true;
+  stand.add(cable);
+
+  // The day 16 singing photo hangs on the right wall at z=2.7.
+  stand.position.set(3.55, 0, 2.15);
+  group.add(stand);
+}
+function buildStoolWithCake(group) {
+  const stool = new THREE.Group();
+  stool.position.set(3.22, 0, 1.0);
+  group.add(stool);
+
+  const wood = material('#9a6b42', { roughness: 0.84 });
+  const woodLight = material('#ae8053', { roughness: 0.82 });
+  const seat = addMesh(stool, new THREE.CylinderGeometry(0.35, 0.34, 0.105, 36), woodLight, [0, 0.78, 0]);
+  seat.castShadow = true;
+  seat.receiveShadow = true;
+
+  const angles = [Math.PI / 2, Math.PI / 2 + (Math.PI * 2) / 3, Math.PI / 2 + (Math.PI * 4) / 3];
+  const legs = angles.map((angle, index) => {
+    const top = new THREE.Vector3(Math.cos(angle) * 0.17, 0.735, Math.sin(angle) * 0.17);
+    const bottom = new THREE.Vector3(Math.cos(angle) * 0.34, 0.045, Math.sin(angle) * 0.34);
+    const direction = new THREE.Vector3().subVectors(top, bottom);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.043, 0.052, direction.length(), 12), index === 1 ? woodLight : wood);
+    leg.position.copy(top).add(bottom).multiplyScalar(0.5);
+    leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+    leg.castShadow = true;
+    leg.receiveShadow = true;
+    stool.add(leg);
+    return { top, bottom };
+  });
+
+  const bracePoints = legs.map(({ top, bottom }) => {
+    const t = (0.34 - bottom.y) / (top.y - bottom.y);
+    return bottom.clone().lerp(top, t);
+  });
+  for (let i = 0; i < bracePoints.length; i++) {
+    const start = bracePoints[i];
+    const end = bracePoints[(i + 1) % bracePoints.length];
+    const direction = new THREE.Vector3().subVectors(end, start);
+    const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, direction.length(), 9), wood);
+    brace.position.copy(start).add(end).multiplyScalar(0.5);
+    brace.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+    brace.castShadow = true;
+    stool.add(brace);
+  }
+
+  const board = addMesh(stool, new THREE.CylinderGeometry(0.355, 0.355, 0.022, 36), material('#d2b88e', { roughness: 0.86 }), [0, 0.844, 0]);
+  board.castShadow = true;
+  const cake = new THREE.Group();
+  stool.add(cake);
+
+  const cakeSide = material('#426d7b', { roughness: 0.82 });
+  const icing = material('#6babb4', { roughness: 0.72 });
+  const cakeBody = addMesh(cake, new THREE.CylinderGeometry(0.34, 0.36, 0.37, 40), cakeSide, [0, 1.05, 0]);
+  cakeBody.castShadow = true;
+  cakeBody.receiveShadow = true;
+  addMesh(cake, new THREE.CylinderGeometry(0.35, 0.35, 0.04, 40), icing, [0, 1.24, 0]);
+  const icingEdge = addMesh(cake, new THREE.TorusGeometry(0.34, 0.018, 8, 40), icing, [0, 1.205, 0], [Math.PI / 2, 0, 0]);
+  icingEdge.castShadow = true;
+
+  const dripGeometry = new THREE.SphereGeometry(1, 10, 8);
+  for (let i = 0; i < 12; i++) {
+    const angle = (i / 12) * Math.PI * 2;
+    const drip = new THREE.Mesh(dripGeometry, icing);
+    drip.position.set(Math.cos(angle) * 0.342, 1.19 - (i % 3) * 0.025, Math.sin(angle) * 0.342);
+    drip.scale.set(0.035, 0.075 + (i % 2) * 0.018, 0.035);
+    drip.castShadow = true;
+    cake.add(drip);
+  }
+
+  const writingCanvas = document.createElement('canvas');
+  writingCanvas.width = 512;
+  writingCanvas.height = 384;
+  const writing = writingCanvas.getContext('2d');
+  writing.clearRect(0, 0, writingCanvas.width, writingCanvas.height);
+  writing.textAlign = 'center';
+  writing.textBaseline = 'middle';
+  writing.font = '700 84px Georgia, serif';
+  writing.fillStyle = '#e5ad48';
+  writing.fillText('25', 256, 65);
+  writing.font = '700 67px Georgia, serif';
+  writing.fillStyle = '#bd5550';
+  writing.fillText('YEARS', 256, 186);
+  writing.fillStyle = '#efbd51';
+  writing.fillText('LATER', 256, 307);
+  const writingTexture = new THREE.CanvasTexture(writingCanvas);
+  writingTexture.colorSpace = THREE.SRGBColorSpace;
+  const cakeWriting = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 0.39), new THREE.MeshBasicMaterial({
+    map: writingTexture,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false
+  }));
+  cakeWriting.rotation.x = -Math.PI / 2;
+  cakeWriting.position.set(0, 1.263, 0);
+  cake.add(cakeWriting);
+
+  const candleColors = ['#fff0d3', '#f4d5a5', '#fff4df', '#f5d6b1', '#fff0d3', '#f4d5a5', '#fff4df', '#f5d6b1'];
+  const candleFlame = new THREE.MeshStandardMaterial({ color: '#ffb24c', emissive: '#ff6b25', emissiveIntensity: 1.6, roughness: 0.38 });
+  const flameCore = new THREE.MeshBasicMaterial({ color: '#fff0a0', toneMapped: false });
+  for (let i = 0; i < candleColors.length; i++) {
+    const angle = (i / candleColors.length) * Math.PI * 2;
+    const x = Math.cos(angle) * 0.26;
+    const z = Math.sin(angle) * 0.26;
+    const candle = addMesh(cake, new THREE.CylinderGeometry(0.014, 0.017, 0.22, 10), material(candleColors[i], { roughness: 0.62 }), [x, 1.37, z]);
+    candle.castShadow = true;
+    addMesh(cake, new THREE.CylinderGeometry(0.003, 0.003, 0.035, 6), material('#514139'), [x, 1.497, z]);
+    const flame = addMesh(cake, new THREE.ConeGeometry(0.026, 0.075, 8), candleFlame, [x, 1.55, z]);
+    flame.castShadow = true;
+    addMesh(cake, new THREE.SphereGeometry(0.012, 8, 6), flameCore, [x, 1.535, z]);
+  }
+  const candleGlow = new THREE.PointLight('#ffbb6c', 0.75, 2.2, 2);
+  candleGlow.position.set(0, 1.62, 0);
+  cake.add(candleGlow);
+}
+
+function buildMiniPond(group) {
+  const outline = new THREE.Shape();
+  outline.moveTo(-1.02, 0.06);
+  outline.bezierCurveTo(-1.2, 0.4, -0.86, 0.78, -0.39, 0.71);
+  outline.bezierCurveTo(0.02, 0.84, 0.39, 0.67, 0.78, 0.53);
+  outline.bezierCurveTo(1.16, 0.39, 1.15, 0.07, 0.9, -0.11);
+  outline.bezierCurveTo(0.68, -0.31, 1.01, -0.53, 0.7, -0.7);
+  outline.bezierCurveTo(0.41, -0.86, 0.06, -0.69, -0.24, -0.76);
+  outline.bezierCurveTo(-0.55, -0.87, -0.89, -0.65, -0.83, -0.37);
+  outline.bezierCurveTo(-1.12, -0.26, -1.2, -0.1, -1.02, 0.06);
+  outline.closePath();
+
+  const pond = new THREE.Group();
+  pond.position.set(-2.15, 0, -2.68);
+  pond.rotation.y = Math.PI;
+  pond.scale.set(1.2, 1, 1.15);
+  group.add(pond);
+
+  const edgeGeometry = new THREE.ShapeGeometry(outline, 20);
+  edgeGeometry.rotateX(-Math.PI / 2);
+  const edge = new THREE.Mesh(edgeGeometry, new THREE.MeshStandardMaterial({
+    color: '#187fa8', roughness: 0.38, metalness: 0.04, side: THREE.DoubleSide
+  }));
+  edge.position.y = 0.014;
+  edge.receiveShadow = true;
+  pond.add(edge);
+
+  const surfaceGeometry = new THREE.ShapeGeometry(outline, 20);
+  surfaceGeometry.rotateX(-Math.PI / 2);
+  const surface = new THREE.Mesh(surfaceGeometry, new THREE.MeshPhysicalMaterial({
+    color: '#42bfe3', roughness: 0.24, metalness: 0.05,
+    clearcoat: 0.5, clearcoatRoughness: 0.22, side: THREE.DoubleSide
+  }));
+  surface.position.y = 0.026;
+  surface.scale.set(0.96, 0.96, 1);
+  surface.receiveShadow = true;
+  pond.add(surface);
+
+  const glintMaterial = new THREE.MeshBasicMaterial({
+    color: '#c4f4ff', transparent: true, opacity: 0.4,
+    depthWrite: false, side: THREE.DoubleSide, toneMapped: false
+  });
+  for (const [x, z, width, height] of [
+    [-0.75, 0.04, 0.17, 0.055],
+    [0.78, -0.08, 0.13, 0.045],
+    [0.22, 0.69, 0.1, 0.035]
+  ]) {
+    const glint = new THREE.Mesh(new THREE.CircleGeometry(1, 24), glintMaterial);
+    glint.rotation.x = -Math.PI / 2;
+    glint.position.set(x, 0.039, z);
+    glint.scale.set(width, height, 1);
+    pond.add(glint);
+  }
+}
+
+function buildDuckFamily(group) {
+  const sphere = new THREE.SphereGeometry(1, 28, 20);
+  const mallardMaterials = {
+    body: material('#928f87', { roughness: 0.92 }),
+    wing: material('#b4b0a7', { roughness: 0.9 }),
+    feather: material('#77776f', { roughness: 0.9 }),
+    breast: material('#79503f', { roughness: 0.88 }),
+    neck: material('#087653', { roughness: 0.64 }),
+    head: material('#07805b', { roughness: 0.62 }),
+    speculum: material('#28556a', { roughness: 0.55, metalness: 0.08 }),
+    white: material('#f5eee0', { roughness: 0.82 }),
+    bill: material('#f0b313', { roughness: 0.55 }),
+    lowerBill: material('#d78315', { roughness: 0.6 }),
+    nostril: material('#513c22', { roughness: 0.7 }),
+    feet: material('#df5b2b', { roughness: 0.68 }),
+    eyeWhite: material('#f4f0e5', { roughness: 0.55 }),
+    eye: material('#171a19', { roughness: 0.28 }),
+    glint: material('#ffffff', { roughness: 0.25, emissive: '#ffffff', emissiveIntensity: 0.12 })
+  };
+  const whiteMaterials = {
+    body: material('#f0eee7', { roughness: 0.94 }),
+    wing: material('#fffdf7', { roughness: 0.9 }),
+    feather: material('#dedbd3', { roughness: 0.9 }),
+    breast: material('#f5f2ea', { roughness: 0.9 }),
+    neck: material('#f7f4ed', { roughness: 0.82 }),
+    head: material('#fbf9f2', { roughness: 0.78 }),
+    speculum: material('#3c4148', { roughness: 0.85 }),
+    white: material('#fffdf8', { roughness: 0.82 }),
+    bill: material('#f4a51b', { roughness: 0.58 }),
+    lowerBill: material('#c97820', { roughness: 0.64 }),
+    nostril: material('#59402a', { roughness: 0.7 }),
+    feet: material('#cf612a', { roughness: 0.72 }),
+    eyeWhite: material('#f5f0e6', { roughness: 0.55 }),
+    eye: material('#17191a', { roughness: 0.26 }),
+    glint: material('#ffffff', { roughness: 0.25, emissive: '#ffffff', emissiveIntensity: 0.12 })
+  };
+
+  const placements = [
+    { type: 'mallard', scale: 0.58, x: -2.2, z: -2.85, yaw: -Math.PI / 2 },
+    { type: 'mallard', scale: 0.4, x: -1.7, z: -3.18, yaw: Math.PI / 2 },
+    { type: 'mallard', scale: 0.4, x: -2.72, z: -3.18, yaw: -Math.PI / 2 },
+    { type: 'white', scale: 0.36, x: -1.05, z: -2.95, yaw: Math.PI / 2 },
+    { type: 'white', scale: 0.47, x: -2.72, z: -2.35, yaw: -Math.PI / 2 }
+  ];
+
+  for (const pose of placements) {
+    const duck = new THREE.Group();
+    duck.position.set(pose.x, -0.055, pose.z);
+    duck.rotation.y = pose.yaw;
+    duck.scale.setScalar(pose.scale);
+    group.add(duck);
+    buildDuck(duck, sphere, pose.type === 'mallard' ? mallardMaterials : whiteMaterials, pose.type);
+  }
+}
+
+function buildDuck(parent, sphere, colors, type) {
+  const part = (meshMaterial, position, scale, rotation = [0, 0, 0]) => {
+    const mesh = addMesh(parent, sphere, meshMaterial, position, rotation, scale);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  // Rounded body, raised neck and head, with the beak facing toward the room.
+  part(colors.body, [0, 0.53, -0.09], [0.42, 0.36, 0.64], [0.05, 0, 0]);
+  part(colors.breast, [0, 0.61, 0.3], [0.34, 0.3, 0.34]);
+  part(colors.neck, [0, 0.91, 0.31], [0.22, 0.36, 0.22], [-0.12, 0, 0]);
+  if (type === 'mallard') {
+    part(colors.white, [0, 0.91, 0.31], [0.226, 0.045, 0.226]);
+  }
+  part(colors.head, [0, 1.22, 0.38], [0.27, 0.27, 0.29]);
+
+  // Broad flat bill, lower edge, nostrils and glossy eyes on both sides.
+  part(colors.bill, [0, 1.115, 0.64], [0.16, 0.085, 0.22], [0.08, 0, 0]);
+  part(colors.lowerBill, [0, 1.075, 0.63], [0.135, 0.035, 0.18]);
+  for (const side of [-1, 1]) {
+    part(colors.nostril, [side * 0.067, 1.166, 0.665], [0.016, 0.012, 0.027]);
+    part(colors.eyeWhite, [side * 0.232, 1.255, 0.43], [0.061, 0.066, 0.059]);
+    part(colors.eye, [side * 0.27, 1.259, 0.447], [0.038, 0.044, 0.035]);
+    part(colors.glint, [side * 0.279, 1.276, 0.466], [0.012, 0.013, 0.01]);
+
+    part(colors.wing, [side * 0.315, 0.565, -0.13], [0.145, 0.235, 0.41], [0.04, 0, side * 0.08]);
+    for (let featherIndex = 0; featherIndex < 3; featherIndex++) {
+      part(colors.feather, [side * 0.405, 0.48 - featherIndex * 0.055, -0.33 + featherIndex * 0.15], [0.044, 0.09, 0.16], [0, 0, side * 0.12]);
+    }
+    if (type === 'mallard') {
+      part(colors.speculum, [side * 0.425, 0.565, -0.19], [0.022, 0.09, 0.19]);
+      part(colors.white, [side * 0.443, 0.568, -0.34], [0.012, 0.025, 0.085]);
+      part(colors.white, [side * 0.443, 0.568, -0.045], [0.012, 0.023, 0.058]);
+    }
+  }
+
+  // Dark tail on the white ducks; subtle raised tail feathers on the mallards.
+  const tailColor = type === 'white' ? colors.speculum : colors.feather;
+  for (const side of [-1, 0, 1]) {
+    const feather = addMesh(parent, new THREE.ConeGeometry(0.074, 0.23, 9), tailColor,
+      [side * 0.085, 0.61, -0.63 + Math.abs(side) * 0.025], [-Math.PI / 2, 0, side * 0.16]);
+    feather.castShadow = true;
+  }
+
 }
 
 function buildWallFrames(group, loader, interactive, unlockedThrough) {
