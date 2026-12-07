@@ -155,7 +155,7 @@ const OrbitControls = class {
 
 //?debug=true
 const MODO_TESTE_DESBLOQUEAR_TUDO = false;
-const DEBUG = MODO_TESTE_DESBLOQUEAR_TUDO || new URLSearchParams(window.location.search).get('debug') === 'true'; 
+const DEBUG = MODO_TESTE_DESBLOQUEAR_TUDO || new URLSearchParams(window.location.search).get('debug') === 'true';
 const LOVE_HEART_UNLOCK_DATE = new Date(2026, 11, 25);
 const isLoveHeartUnlocked = () => DEBUG || new Date() >= LOVE_HEART_UNLOCK_DATE;
 const $ = (selector) => document.querySelector(selector);
